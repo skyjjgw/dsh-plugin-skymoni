@@ -21,6 +21,8 @@ dsh-plugin-skymoni
 
 模型目录同时核对当前账户的对话模型和令牌可调用的模型。推理、工具调用和结算继续通过 DSH 与 Skymoni 各自的原有机制处理。
 
+图片输入默认适用于本站已验证的 Chat Completions 模型，包括 `deepseek-v4.1-flash` 和 `gpt-6-astra`。插件配置中的 `visionModels` 留空时使用默认名单。已填写的模型列表继续作为自定义名单使用。
+
 ## 账户和凭据
 
 密码与网站登录 Cookie 由 `skymoni.com` 处理。插件把自己的设备授权会话保存在 DSH 原生凭据服务的 `skymoni-account/session` 记录中。DSH 默认文件凭据服务的保护方式取决于用户的安装环境。

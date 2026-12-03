@@ -8,15 +8,19 @@ import { PROVIDER } from '../lib/protocol.js';
 import { createUsageHistory } from '../lib/usage.js';
 import { backend, store, KEY, sse, collect } from './helpers.mjs';
 const user = { role: 'user', content: [{ type: 'text', text: '本地合成验收' }] };
-async function fixture(t) {
+async function fixture(t, { models = [], visionModels = [], attachments } = {}) {
   const api = backend(), account = new Account({ store: store(), fetch: api.fetch, scheduler: api.clock, now: api.clock.now });
+  api.state.catalog.push(...models);
+  api.state.relayCatalog.push(...models);
   const ctx = new Context(); const fiber = ctx.plugin(LlmRuntime); await fiber;
+  const disposeAttachments = attachments && ctx.provide('attachments', attachments);
+  const disposeFS = attachments && ctx.provide('fs', { processPathFromHostPath: () => undefined });
   const foreign = ctx.llm.registerAdapter(['existing-user-provider'], new class extends LlmAdapter { async *stream() {} }());
   const records = new Map();
   const usageStore = { read: async name => records.get(name), update: async (name, update) => records.set(name, update(records.get(name))) };
   const history = createUsageHistory(usageStore);
-  const plugin = createProvider(ctx, account, { contextWindow: 65536, maxTokens: 8192, visionModels: [] }, history);
-  t.after(async () => { plugin.dispose(); foreign(); await account.dispose(); await fiber.dispose(); });
+  const plugin = createProvider(ctx, account, { contextWindow: 65536, maxTokens: 8192, visionModels }, history);
+  t.after(async () => { plugin.dispose(); foreign(); await account.dispose(); await disposeFS?.(); await disposeAttachments?.(); await fiber.dispose(); });
   await account.begin(); await api.clock.advance(1000);
   return { ...api, account, ctx, plugin, history, usageStore };
 }
@@ -27,6 +31,47 @@ test('real Cordis/LLM registry exposes account models while preserving another p
   const info = await ctx.llm.resolveModelInfo(PROVIDER, 'fixture-chat'); assert.equal(info.defaultMaxTokens, 8192); assert.equal(info.cost, undefined);
   await account.logout(); assert.ok(!ctx.llm.listProviders().some(provider => provider.id === PROVIDER));
   assert.ok(ctx.llm.listProviders().some(provider => provider.id === 'existing-user-provider'));
+});
+test('upgrading an empty vision setting enables verified models and keeps Jev and unknown routes text-only', async t => {
+  const { ctx } = await fixture(t, { models: ['deepseek-v4.1-flash', 'gpt-6-astra', 'jev-latest', 'grok-4.5-token', 'gpt-6-astra-unverified'] });
+  for (const model of ['deepseek-v4.1-flash', 'gpt-6-astra']) {
+    assert.deepEqual((await ctx.llm.resolveModelInfo(PROVIDER, model)).inputModalities, ['text', 'image']);
+  }
+  for (const model of ['jev-latest', 'grok-4.5-token', 'gpt-6-astra-unverified']) {
+    assert.deepEqual((await ctx.llm.resolveModelInfo(PROVIDER, model)).inputModalities, ['text']);
+  }
+});
+test('a saved custom vision list retains its scope', async t => {
+  const { ctx } = await fixture(t, { models: ['deepseek-v4.1-flash'], visionModels: ['fixture-responses'] });
+  assert.deepEqual((await ctx.llm.resolveModelInfo(PROVIDER, 'fixture-responses')).inputModalities, ['text', 'image']);
+  assert.deepEqual((await ctx.llm.resolveModelInfo(PROVIDER, 'deepseek-v4.1-flash')).inputModalities, ['text']);
+});
+test('native adapter sends the PNG bytes for a default-enabled model', async t => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/XsAAAAASUVORK5CYII=';
+  const data = Buffer.from(png, 'base64');
+  const attachment = { attachmentId: 'a'.repeat(64), mediaType: 'image/png', name: 'fixture.png', bytes: data.length, width: 1, height: 1 };
+  const requests = [];
+  const { ctx } = await fixture(t, { models: ['deepseek-v4.1-flash'], attachments: {
+    imageHostPath: () => undefined,
+    async readImageRequest(ref) {
+      requests.push(ref.attachmentId);
+      return { ...ref, data };
+    },
+  } });
+  const sent = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    assert.equal(String(url), 'https://skymoni.com/v1/chat/completions');
+    sent.push(JSON.parse(options.body));
+    return sse();
+  };
+  t.after(() => { globalThis.fetch = original; });
+  const messages = [{ role: 'user', content: [...user.content, { type: 'image', attachment }] }];
+  const chunks = await collect(ctx.llm.stream({ provider: PROVIDER, model: 'deepseek-v4.1-flash', messages }));
+  assert.ok(chunks.some(chunk => chunk.type === 'finish' && chunk.reason.kind === 'stop'), JSON.stringify(chunks));
+  assert.deepEqual(requests, [attachment.attachmentId]);
+  const image = sent[0].messages.find(message => message.role === 'user').content.find(part => part.type === 'image_url');
+  assert.equal(image?.image_url.url, 'data:image/png;base64,' + png);
 });
 test('native adapter sends streaming text and tools over ordinary /v1, with no session credential in model body', async t => {
   const { ctx } = await fixture(t); const original = globalThis.fetch; const sent = []; let tool = false;
