@@ -4,13 +4,13 @@
 
 ## 安装
 
-支持 DeepSeek Harness 桌面版 **0.2.1-rc.2** 和 **0.2.2-rc.5**。用本地包安装时，打开 **插件 → 添加插件**，输入 `.tgz` 文件的完整路径。通过 npm 安装时输入插件名称。
+插件 **0.3.0** 支持 DeepSeek Harness 桌面版 **0.3.0-rc.2、0.3.0-rc.1、0.2.2-rc.5 和 0.2.1-rc.2**。用本地包安装时，打开 **插件 → 添加插件**，输入 `.tgz` 文件的完整路径。通过 npm 安装时输入插件名称。
 
 ```text
 dsh-plugin-skymoni
 ```
 
-安装后按 DSH 的提示刷新插件或重启桌面端。
+安装后按 DSH 的提示刷新插件或重启桌面端。旧版插件如果已停用，更新后请在插件列表中重新启用 Skymoni。无需添加版本豁免。
 
 ## 使用
 
@@ -20,6 +20,14 @@ dsh-plugin-skymoni
 4. 在会话输入框的模型选择器中选择 **Skymoni** 下的模型。如需切换账户，可在用量管理页底部退出。
 
 模型目录同时核对当前账户的对话模型和令牌可调用的模型。推理、工具调用和结算继续通过 DSH 与 Skymoni 各自的原有机制处理。
+
+### 模型选择器
+
+展开模型列表后，Skymoni 分组会显示模型图标、名称、用途或活动标签。支持分时计费的型号在可确定时显示北京时间的 **高峰** 或 **空闲**。选中的型号沿用 DSH 原生勾选标记，搜索和键盘操作保持不变。
+
+右侧 `x` 表示相对官方参考价的估算倍率，`¥…/M` 是每百万输入 Token 的人民币参考价，`¥…/次` 是按次参考价。活动、复杂分档或缺少可靠参考时显示 **动态计费**。实际扣费以站内账单为准。窄窗口会优先保留型号，悬停可看完整信息。
+
+打开列表时，宿主读取本站公开的 `/api/pricing`、`/pricing-reference.json` 和 `/api/status`，不携带账户凭据。结果最多缓存 5 分钟。获取失败时仍可选模。向量和重排序专用型号不会作为聊天选项加入列表。
 
 图片输入默认适用于本站已验证的 Chat Completions 模型，包括 `deepseek-v4.1-flash` 和 `gpt-6-astra`。插件配置中的 `visionModels` 留空时使用默认名单。已填写的模型列表继续作为自定义名单使用。
 
@@ -35,4 +43,4 @@ dsh-plugin-skymoni
 
 ## 开发验证
 
-使用 Node.js 24.9+，分别装入 DSH 0.2.1-rc.2 和 0.2.2-rc.5 对应依赖运行 `npm run check`、`npm test` 和 `npm pack`。测试使用合成账户及模型响应。许可证见 `LICENSE.txt` 和 `THIRD_PARTY.md`。
+使用 Node.js 24.9+，在每个支持的 DSH 版本下装入对应的 peer 依赖、`@deepseek-ai/cordis` 和 `@deepseek-ai/dsh-client-connection`，运行 `npm run check`、`npm test` 和 `npm pack`。测试使用合成账户及模型响应。许可证见 `LICENSE.txt` 和 `THIRD_PARTY.md`。

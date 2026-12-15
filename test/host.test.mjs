@@ -31,6 +31,11 @@ test('official carrier admits exact account routes only for owner peers; plugin 
   const response = await handler.fetch(request(), ctx.connection.browserPeer);
   const envelope = await response.json(); assert.equal(envelope.rpcId, 'fixture_1'); assert.equal(envelope.result.value.signedIn, false);
   const rejected = await handler.fetch(request(), { principal: { kind: 'fixture-remote' } }); assert.equal(rejected.status, 403);
+  const labels = () => new Request('http://localhost/api/skymoni-account/modelLabels', {
+    method: 'POST', body: JSON.stringify({ type: 'client-request', rpcId: 'labels', method: 'skymoni-account/modelLabels', payload: {} }),
+  });
+  assert.equal((await handler.fetch(labels(), { principal: { kind: 'fixture-remote' } })).status, 403);
+  assert.equal((await (await handler.fetch(labels(), ctx.connection.browserPeer)).json()).result.error.code, 'SIGNED_OUT');
   const existing = await handler.fetch(new Request('http://localhost/api/existing-gateway', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'old_1', method: 'existing-gateway', payload: {} }) }), ctx.connection.browserPeer);
   assert.equal((await existing.json()).result.value, 'preserved');
   const malformed = await handler.fetch(new Request(`http://localhost/api/${route}`, { method: 'POST', body: JSON.stringify({ type: 'client-request', rpcId: 'bad', method: 'skymoni-account/login', payload: {} }) }), ctx.connection.browserPeer);

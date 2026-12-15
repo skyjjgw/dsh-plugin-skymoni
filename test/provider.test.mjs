@@ -33,8 +33,8 @@ test('real Cordis/LLM registry exposes account models while preserving another p
   assert.ok(ctx.llm.listProviders().some(provider => provider.id === 'existing-user-provider'));
 });
 test('upgrading an empty vision setting enables verified models and keeps Jev and unknown routes text-only', async t => {
-  const { ctx } = await fixture(t, { models: ['deepseek-v4.1-flash', 'gpt-6-astra', 'jev-latest', 'grok-4.5-token', 'gpt-6-astra-unverified'] });
-  for (const model of ['deepseek-v4.1-flash', 'gpt-6-astra']) {
+  const { ctx } = await fixture(t, { models: ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-code', 'gpt-6-astra', 'jev-latest', 'grok-4.5-token', 'gpt-6-astra-unverified'] });
+  for (const model of ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-code', 'gpt-6-astra']) {
     assert.deepEqual((await ctx.llm.resolveModelInfo(PROVIDER, model)).inputModalities, ['text', 'image']);
   }
   for (const model of ['jev-latest', 'grok-4.5-token', 'gpt-6-astra-unverified']) {
@@ -45,6 +45,19 @@ test('a saved custom vision list retains its scope', async t => {
   const { ctx } = await fixture(t, { models: ['deepseek-v4.1-flash'], visionModels: ['fixture-responses'] });
   assert.deepEqual((await ctx.llm.resolveModelInfo(PROVIDER, 'fixture-responses')).inputModalities, ['text', 'image']);
   assert.deepEqual((await ctx.llm.resolveModelInfo(PROVIDER, 'deepseek-v4.1-flash')).inputModalities, ['text']);
+});
+test('image target uses finite byte budgets on both generations of the native adapter', async t => {
+  const model = 'deepseek-v4.1-flash';
+  const { plugin } = await fixture(t, { models: [model] });
+  const attachment = { attachmentId: 'a'.repeat(64), name: 'test.png', mediaType: 'image/png', width: 3000, height: 2000, bytes: 42000 };
+  const target = plugin.adapter.imageRequestTarget(PROVIDER, model, attachment);
+  if ('maxImageBytes' in target) {
+    assert.equal(target.maxImageBytes, 786432);
+    assert.equal(target.imageTargetBytes, target.maxImageBytes);
+    const estimate = plugin.adapter.imageRequestPricing(PROVIDER, model).priceImages([{ attachment, offloaded: false }]);
+    assert.ok(estimate[0].visualTokens > 0);
+    assert.doesNotMatch(estimate[0].text, /NaN/);
+  } else assert.equal(target.maxBytes, 1048576);
 });
 test('native adapter sends the PNG bytes for a default-enabled model', async t => {
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/XsAAAAASUVORK5CYII=';
