@@ -4,7 +4,7 @@
 
 ## 安装
 
-插件 **0.3.0** 支持 DeepSeek Harness 桌面版 **0.3.0-rc.2、0.3.0-rc.1、0.2.2-rc.5 和 0.2.1-rc.2**。用本地包安装时，打开 **插件 → 添加插件**，输入 `.tgz` 文件的完整路径。通过 npm 安装时输入插件名称。
+插件 **0.3.1** 支持 DeepSeek Harness 桌面版 **0.3.0-rc.2、0.3.0-rc.1、0.2.2-rc.5 和 0.2.1-rc.2**。用本地包安装时，打开 **插件 → 添加插件**，输入 `.tgz` 文件的完整路径。通过 npm 安装时输入插件名称。
 
 ```text
 dsh-plugin-skymoni
@@ -30,6 +30,12 @@ dsh-plugin-skymoni
 打开列表时，宿主读取本站公开的 `/api/pricing`、`/pricing-reference.json` 和 `/api/status`，不携带账户凭据。结果最多缓存 5 分钟。获取失败时仍可选模。向量和重排序专用型号不会作为聊天选项加入列表。
 
 图片输入默认适用于本站已验证的 Chat Completions 模型，包括 `deepseek-v4.1-flash` 和 `gpt-6-astra`。插件配置中的 `visionModels` 留空时使用默认名单。已填写的模型列表继续作为自定义名单使用。
+
+### 上下文和输出预算
+
+从 0.3.1 起，插件默认不向 Chat Completions 或 Responses 发送输出上限。实际输出长度取决于模型、线路和剩余上下文。若要控制单次输出，在插件设置里填写 `maxTokens`，清空即可恢复默认。Harness 为某次请求单独指定的上限优先。
+
+Harness 会根据本地上下文预算安排历史压缩。将 `contextWindow` 留空时，Flash、Flash Low、Code、M Continue、GPT-6.3 Astra 和 Astra M、Claude Opus 5.5 Token 使用 1,000,000 tokens，其他型号使用 131,072 tokens。实际容量以服务端为准。Harness 0.3 默认预留 65,536 tokens 用于压缩。工具说明也计入输入，过多的工具会增加费用和等待时间。
 
 ## 账户和凭据
 

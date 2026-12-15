@@ -8,7 +8,7 @@ import { PROVIDER } from '../lib/protocol.js';
 import { createUsageHistory } from '../lib/usage.js';
 import { backend, store, KEY, sse, collect } from './helpers.mjs';
 const user = { role: 'user', content: [{ type: 'text', text: '本地合成验收' }] };
-async function fixture(t, { models = [], visionModels = [], attachments } = {}) {
+async function fixture(t, { models = [], visionModels = [], attachments, budgets = {} } = {}) {
   const api = backend(), account = new Account({ store: store(), fetch: api.fetch, scheduler: api.clock, now: api.clock.now });
   api.state.catalog.push(...models);
   api.state.relayCatalog.push(...models);
@@ -19,7 +19,7 @@ async function fixture(t, { models = [], visionModels = [], attachments } = {}) 
   const records = new Map();
   const usageStore = { read: async name => records.get(name), update: async (name, update) => records.set(name, update(records.get(name))) };
   const history = createUsageHistory(usageStore);
-  const plugin = createProvider(ctx, account, { contextWindow: 65536, maxTokens: 8192, visionModels }, history);
+  const plugin = createProvider(ctx, account, { ...budgets, visionModels }, history);
   t.after(async () => { plugin.dispose(); foreign(); await account.dispose(); await disposeFS?.(); await disposeAttachments?.(); await fiber.dispose(); });
   await account.begin(); await api.clock.advance(1000);
   return { ...api, account, ctx, plugin, history, usageStore };
@@ -28,9 +28,84 @@ test('real Cordis/LLM registry exposes account models while preserving another p
   const { ctx, account } = await fixture(t);
   assert.ok(ctx.llm.listProviders().some(provider => provider.id === PROVIDER));
   assert.deepEqual((await ctx.llm.listModels(PROVIDER)).map(model => model.id), ['fixture-chat', 'fixture-responses']);
-  const info = await ctx.llm.resolveModelInfo(PROVIDER, 'fixture-chat'); assert.equal(info.defaultMaxTokens, 8192); assert.equal(info.cost, undefined);
+  const info = await ctx.llm.resolveModelInfo(PROVIDER, 'fixture-chat'); assert.equal(info.defaultMaxTokens, undefined); assert.equal(info.cost, undefined);
   await account.logout(); assert.ok(!ctx.llm.listProviders().some(provider => provider.id === PROVIDER));
   assert.ok(ctx.llm.listProviders().some(provider => provider.id === 'existing-user-provider'));
+});
+const flash = 'deepseek-v4.1-flash';
+// Similar in size to the reported desktop session, without any user data.
+const manyTools = () => Array.from({ length: 266 }, (_, i) => ({
+  name: 'test_' + i, description: 'a'.repeat(3100), parameters: { type: 'object', properties: {} },
+}));
+function assertNoLimit(body) {
+  for (const key of ['max_tokens', 'max_completion_tokens', 'max_output_tokens']) {
+    assert.equal(Object.hasOwn(body, key), false, key);
+  }
+}
+test('large MCP catalog keeps all tools without sending an output limit', async t => {
+  const models = [flash, flash + '-low', flash + '-code', 'gpt-6.3-astra-m'];
+  const { ctx, plugin } = await fixture(t, { models });
+  for (const id of models) {
+    const info = await ctx.llm.resolveModelInfo(PROVIDER, id);
+    assert.equal(info.context.contextWindow, 1000000);
+    assert.equal(info.defaultMaxTokens, undefined);
+    assert.ok(info.context.contextWindow - 65536 > 256302);
+    assert.match((await plugin.adapter.resolveModel(PROVIDER, id)).description, /1000000.*不指定输出上限/);
+  }
+  const fallback = await ctx.llm.resolveModelInfo(PROVIDER, 'fixture-chat');
+  assert.ok(fallback.context.contextWindow - 65536 > 0);
+  const original = globalThis.fetch, requests = [];
+  globalThis.fetch = async (_url, options) => { requests.push(JSON.parse(options.body)); return sse(); };
+  t.after(() => { globalThis.fetch = original; });
+  const chunks = await collect(ctx.llm.stream({ provider: PROVIDER, model: flash, messages: [user], tools: manyTools() }));
+  assert.equal(chunks.at(-1).reason.kind, 'stop');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].tools.length, 266);
+  assertNoLimit(requests[0]);
+});
+test('an overridden small context cannot reintroduce a 1 or 16 token default on either protocol', async t => {
+  const { ctx } = await fixture(t, { budgets: { contextWindow: 65536 } });
+  const original = globalThis.fetch, sent = [];
+  globalThis.fetch = async (url, options) => {
+    sent.push(JSON.parse(options.body));
+    return String(url).endsWith('/responses') ? responseStream() : sse();
+  };
+  t.after(() => { globalThis.fetch = original; });
+  for (const model of ['fixture-chat', 'fixture-responses']) {
+    const chunks = await collect(ctx.llm.stream({ provider: PROVIDER, model, messages: [user], tools: manyTools() }));
+    assert.equal(chunks.at(-1).reason.kind, 'stop');
+  }
+  assert.equal(sent.length, 2);
+  sent.forEach(assertNoLimit);
+});
+test('per-call limits still work without a plugin default on both protocols', async t => {
+  const { ctx } = await fixture(t);
+  const original = globalThis.fetch, sent = [];
+  globalThis.fetch = async (url, options) => {
+    sent.push(JSON.parse(options.body));
+    return String(url).endsWith('/responses') ? responseStream() : sse();
+  };
+  t.after(() => { globalThis.fetch = original; });
+  for (const model of ['fixture-chat', 'fixture-responses']) {
+    const chunks = await collect(ctx.llm.stream({ provider: PROVIDER, model, messages: [user], maxTokens: 512 }));
+    assert.equal(chunks.at(-1).reason.kind, 'stop');
+  }
+  assert.equal(sent[0].max_tokens, 512);
+  assert.equal(sent[1].max_output_tokens, 512);
+});
+test('respects explicit model and call limits including intentionally short requests', async t => {
+  const budgets = { contextWindow: 512000, maxTokens: 16000 };
+  const { ctx } = await fixture(t, { models: [flash], budgets });
+  const info = await ctx.llm.resolveModelInfo(PROVIDER, flash);
+  assert.equal(info.context.contextWindow, budgets.contextWindow);
+  assert.equal(info.defaultMaxTokens, budgets.maxTokens);
+  const original = globalThis.fetch, limits = [];
+  globalThis.fetch = async (_url, options) => { limits.push(JSON.parse(options.body).max_tokens); return sse(); };
+  t.after(() => { globalThis.fetch = original; });
+  for (const options of [{}, { maxTokens: 32 }]) {
+    await collect(ctx.llm.stream({ provider: PROVIDER, model: flash, messages: [user], ...options }));
+  }
+  assert.deepEqual(limits, [16000, 32]);
 });
 test('upgrading an empty vision setting enables verified models and keeps Jev and unknown routes text-only', async t => {
   const { ctx } = await fixture(t, { models: ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-code', 'gpt-6-astra', 'jev-latest', 'grok-4.5-token', 'gpt-6-astra-unverified'] });
@@ -101,6 +176,7 @@ test('native adapter sends streaming text and tools over ordinary /v1, with no s
   const tools = await collect(ctx.llm.stream({ provider: PROVIDER, model: 'fixture-chat', messages: [user], tools: [{ name: 'fixture_tool', description: '验收工具', parameters: { type: 'object', properties: { value: { type: 'integer' } } } }] }));
   assert.ok(tools.some(chunk => chunk.type === 'block-end' && chunk.block.type === 'tool-call'), JSON.stringify(tools));
   assert.equal(sent[0].stream, true); assert.equal(sent[1].tools[0].function.name, 'fixture_tool');
+  sent.forEach(assertNoLimit);
 });
 test('a prepared call cannot regain authority after logout and another login', async t => {
   const { ctx, account, clock } = await fixture(t);
@@ -116,21 +192,25 @@ test('revoked website session prevents model network I/O on the next native infe
   const chunks = await collect(ctx.llm.stream({ provider: PROVIDER, model: 'fixture-chat', messages: [user] }));
   assert.equal(requests, 0); assert.ok(chunks.some(chunk => chunk.type === 'finish' && ['error', 'aborted'].includes(chunk.reason.kind)));
 });
+function responseStream() {
+  const item = { id: 'message_1', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Responses 验收成功', annotations: [] }], status: 'completed' };
+  const events = [
+    { type: 'response.created', response: { id: 'response_fixture', model: 'fixture-responses' } },
+    { type: 'response.output_item.added', output_index: 0, item: { ...item, status: 'in_progress', content: [] } },
+    { type: 'response.content_part.added', output_index: 0, content_index: 0, item_id: item.id, part: { type: 'output_text', text: '', annotations: [] } },
+    { type: 'response.output_text.delta', output_index: 0, content_index: 0, item_id: item.id, delta: 'Responses 验收成功' },
+    { type: 'response.output_item.done', output_index: 0, item },
+    { type: 'response.completed', response: { id: 'response_fixture', model: 'fixture-responses', status: 'completed', output: [item], usage: { input_tokens: 5, output_tokens: 4, total_tokens: 9, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } } },
+  ];
+  return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
+}
 test('native Responses adapter uses /v1/responses and returns the streamed text', async t => {
   const { ctx, history, usageStore } = await fixture(t); const original = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
     assert.equal(String(url), 'https://skymoni.com/v1/responses');
     assert.equal(new Headers(options.headers).get('authorization'), `Bearer ${KEY}`);
-    const item = { id: 'message_1', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Responses 验收成功', annotations: [] }], status: 'completed' };
-    const events = [
-      { type: 'response.created', response: { id: 'response_fixture', model: 'fixture-responses' } },
-      { type: 'response.output_item.added', output_index: 0, item: { ...item, status: 'in_progress', content: [] } },
-      { type: 'response.content_part.added', output_index: 0, content_index: 0, item_id: item.id, part: { type: 'output_text', text: '', annotations: [] } },
-      { type: 'response.output_text.delta', output_index: 0, content_index: 0, item_id: item.id, delta: 'Responses 验收成功' },
-      { type: 'response.output_item.done', output_index: 0, item },
-      { type: 'response.completed', response: { id: 'response_fixture', model: 'fixture-responses', status: 'completed', output: [item], usage: { input_tokens: 5, output_tokens: 4, total_tokens: 9, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } } },
-    ];
-    return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
+    assertNoLimit(JSON.parse(options.body));
+    return responseStream();
   };
   t.after(() => { globalThis.fetch = original; });
   const chunks = await collect(ctx.llm.stream({ provider: PROVIDER, model: 'fixture-responses', messages: [user] }));
